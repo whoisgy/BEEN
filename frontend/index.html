@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BEEN | Learn from someone who's done the module</title>
+  <meta name="description" content="Book short tutoring sessions with university students who have already completed your module.">
+  <link rel="icon" href="/img/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap">
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <header id="site-header"></header>
+  <main>
+    <section class="hero">
+      <div>
+        <h1>Stuck on a module? Someone here has been there.</h1>
+        <p class="lede">Book a short session with a student who has already done the module.
+          Bring one question, one bug or one topic. Pay in credits, only when it's done.</p>
+        <form class="hero-search" action="/search.html" role="search">
+          <label for="hero-q" class="sr-only">Module code, subject or skill</label>
+          <input id="hero-q" name="q" type="search" placeholder="Try DSA2001, recursion or SQL joins">
+          <button class="btn primary" type="submit">Find a tutor</button>
+        </form>
+      </div>
+      <div>
+        <h2 class="sr-only">Modules with tutors</h2>
+        <div class="checklist" id="module-list"><p class="loading" style="padding:12px 20px">Loading modules…</p></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>How a session works</h2>
+      <ol class="how">
+        <li><h3>Find someone who's done it</h3><p class="muted">Search by module code, skill or language. See their rate, ratings and free times.</p></li>
+        <li><h3>Say what you're stuck on</h3><p class="muted">Pick a time and describe the problem, so they can prepare.</p></li>
+        <li><h3>Confirm and hold credits</h3><p class="muted">When they accept, confirm. Your credits are held, not spent yet.</p></li>
+        <li><h3>Meet, then confirm it happened</h3><p class="muted">Credits go to the tutor after the session. Something wrong? Open a dispute.</p></li>
+      </ol>
+    </section>
+
+    <section class="panel split">
+      <div>
+        <h2>Done a module? Teach it.</h2>
+        <p class="muted" style="margin:0">Set your own rate and hours. Tutoring is a good way to lock in what you learned.</p>
+      </div>
+      <a class="btn" href="/register.html">Start tutoring</a>
+    </section>
+  </main>
+  <footer id="site-footer"></footer>
+  <script type="module" src="/js/pages/index.js"></script>
+</body>
+</html>

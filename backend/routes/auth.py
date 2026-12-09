@@ -2,38 +2,43 @@
 Accounts: register, verify email, log in/out, reset password (Section 3.3).
 """
 import secrets
-import time
-from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from flask import Blueprint, current_app, jsonify, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from ..clock import local_now, stamp
 from ..db import get_db, now, one, rows, transaction
 from ..errors import ApiError, bad_request, conflict, forbidden
 from ..security import current_user, login_required
 from ..services.credits import allocate, ensure_wallet
-from ..services.notifications import notify, send_email
+from ..services.email import send_email
+from ..services.notifications import notify
 from ..validation import body, choice, email, password, text
 
 bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
 # Brute-force protection: at most 5 failed logins per email per 10 minutes.
-# (Kept in memory — fine for one server; a real deployment would use Redis.)
-_failed_logins = defaultdict(deque)
-MAX_FAILS, WINDOW_SECONDS = 5, 600
+# Counted in the database (login_failures), so it works even when each
+# request runs on a different server, as on Vercel.
+MAX_FAILS, WINDOW_MINUTES = 5, 10
 
 
-def _too_many_failures(key):
-    q = _failed_logins[key]
-    while q and q[0] < time.time() - WINDOW_SECONDS:
-        q.popleft()
-    return len(q) >= MAX_FAILS
+def _too_many_failures(db, addr):
+    since = stamp(local_now() - timedelta(minutes=WINDOW_MINUTES))
+    n = db.execute("SELECT COUNT(*) FROM login_failures WHERE email = ? AND created_at > ?",
+                   (addr, since)).fetchone()[0]
+    return n >= MAX_FAILS
+
+
+def _site_url():
+    """Public address for links in emails: BEEN_APP_URL if set, else this request's address."""
+    return current_app.config["APP_URL"] or request.host_url.rstrip("/")
 
 
 def _issue_token(db, user_id, purpose, minutes):
     token = secrets.token_urlsafe(32)          # unguessable, URL-safe random string
-    expires = (datetime.now() + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    expires = (local_now() + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
     db.execute("INSERT INTO email_tokens (user_id, token, purpose, expires_at) VALUES (?, ?, ?, ?)",
                (user_id, token, purpose, expires))
     return token
@@ -50,12 +55,13 @@ def _use_token(db, token, purpose):
     return row
 
 
-def _send_verification(db, user):
-    token = _issue_token(db, user["user_id"], "verify", minutes=60 * 24)
-    url = f"{request.host_url}verify.html?token={token}"
-    send_email(db, user["email"], "Verify your BEEN account",
-               f"Hi {user['full_name']},\n\nConfirm your email address to start using BEEN:\n{url}\n\n"
-               "This link works once and expires in 24 hours.")
+def _email_verification(db, user, token):
+    """Send the verification email. Call AFTER the transaction has committed."""
+    return send_email(db, user["email"], "Verify your BEEN account",
+                      f"Hi {user['full_name']},\n\nConfirm your email address to start using BEEN:\n\n"
+                      f"{_site_url()}/verify.html?token={token}\n\n"
+                      "This link works once and expires in 24 hours. "
+                      "If you didn't sign up for BEEN, you can ignore this email.")
 
 
 @bp.post("/register")
@@ -84,14 +90,16 @@ def register():
         ensure_wallet(db, uid)
         if current_app.config["STARTING_CREDITS"] > 0:
             allocate(db, uid, current_app.config["STARTING_CREDITS"], "Starting credits")
-        user = {"user_id": uid, "full_name": full_name, "email": addr}
-        _send_verification(db, user)
+        token = _issue_token(db, uid, "verify", minutes=60 * 24)
         notify(db, uid, "welcome", "Welcome to BEEN. Verify your email to start booking.", "/dashboard.html")
+
+    # The account is saved. Now send the email (outside the transaction).
+    sent = _email_verification(db, {"user_id": uid, "full_name": full_name, "email": addr}, token)
 
     session.clear()                # fresh session: defends against session fixation
     session["user_id"] = uid
     session.permanent = True
-    return jsonify(ok=True, user_id=uid), 201
+    return jsonify(ok=True, user_id=uid, email_sent=sent), 201
 
 
 @bp.post("/login")
@@ -99,20 +107,20 @@ def login():
     data = body()
     addr = (data.get("email") or "").strip().lower()
     pw = data.get("password") or ""
-    if _too_many_failures(addr):
+    db = get_db()
+    if _too_many_failures(db, addr):
         raise ApiError(429, "Too many failed attempts. Wait 10 minutes and try again.")
 
-    db = get_db()
     user = one(db.execute("SELECT * FROM users WHERE email = ?", (addr,)))
     # Same message whether the email or the password was wrong, so attackers
     # can't use this form to find out who has an account.
     if not user or not check_password_hash(user["password_hash"], pw):
-        _failed_logins[addr].append(time.time())
+        db.execute("INSERT INTO login_failures (email, created_at) VALUES (?, ?)", (addr, now()))
         raise ApiError(401, "Email or password is incorrect.")
     if user["account_status"] != "active":
         raise forbidden("This account is suspended. Contact the BEEN team.")
 
-    _failed_logins.pop(addr, None)
+    db.execute("DELETE FROM login_failures WHERE email = ?", (addr,))
     session.clear()
     session["user_id"] = user["user_id"]
     session.permanent = True
@@ -142,8 +150,9 @@ def resend_verification():
     if user["email_verified"]:
         return jsonify(ok=True, message="Your email is already verified.")
     db = get_db()
-    with transaction(db):
-        _send_verification(db, user)
+    token = _issue_token(db, user["user_id"], "verify", minutes=60 * 24)
+    if not _email_verification(db, user, token):
+        raise ApiError(502, "We couldn't send the email just now. Try again in a minute.")
     return jsonify(ok=True, message="We sent a new verification link.")
 
 
@@ -153,12 +162,11 @@ def forgot():
     db = get_db()
     user = one(db.execute("SELECT * FROM users WHERE email = ? AND account_status = 'active'", (addr,)))
     if user:
-        with transaction(db):
-            token = _issue_token(db, user["user_id"], "reset", minutes=30)
-            send_email(db, addr, "Reset your BEEN password",
-                       f"Hi {user['full_name']},\n\nSet a new password here:\n"
-                       f"{request.host_url}reset.html?token={token}\n\n"
-                       "This link works once and expires in 30 minutes. If you didn't ask for it, ignore this email.")
+        token = _issue_token(db, user["user_id"], "reset", minutes=30)
+        send_email(db, addr, "Reset your BEEN password",
+                   f"Hi {user['full_name']},\n\nSet a new password here:\n\n"
+                   f"{_site_url()}/reset.html?token={token}\n\n"
+                   "This link works once and expires in 30 minutes. If you didn't ask for it, ignore this email.")
     # Always the same answer, so this can't be used to discover accounts.
     return jsonify(ok=True, message="If that email has an account, a reset link is on its way.")
 
@@ -189,7 +197,7 @@ def change_password():
     return jsonify(ok=True)
 
 
-# Development only: read the simulated emails.
+# Development only: read the stored emails. Off on Vercel unless BEEN_DEV_MAILBOX=1.
 @bp.get("/dev-outbox")
 def dev_outbox():
     if not current_app.config["DEV_MAILBOX"]:

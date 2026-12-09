@@ -5,6 +5,7 @@ students who have already done the module. The site handles discovery, booking, 
 credits, reviews and disputes.
 
 **New here? Read [GUIDE.md](GUIDE.md).** It walks through the whole project step by step.
+**Putting it online? Follow [DEPLOY.md](DEPLOY.md)** (Vercel + Turso database + real email via Gmail or Resend).
 
 ## Run it
 
@@ -15,7 +16,7 @@ cd BEEN
 python -m venv .venv
 # Windows:      .venv\Scripts\activate
 # macOS/Linux:  source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 python run.py --seed
 ```
 
@@ -29,8 +30,8 @@ Open <http://127.0.0.1:5000>.
 | `daniel@been.test` | `Password123` | Tutor: accept Arjun's request, edit your hours |
 | `admin@been.test` | `Admin12345` | Admin: resolve the dispute, add credits, see performance |
 
-Emails (verification, password reset) are not really sent. They appear at
-<http://127.0.0.1:5000/mailbox.html> and in the terminal.
+On your laptop, emails (verification, password reset) aren't sent by default. They appear at
+<http://127.0.0.1:5000/mailbox.html> and in the terminal. DEPLOY.md shows how to send real ones.
 
 `python run.py` (without `--seed`) keeps your existing data. `python run.py --seed` resets it.
 
@@ -40,8 +41,10 @@ Emails (verification, password reset) are not really sent. They appear at
 python -m pytest -v
 ```
 
-33 tests, matching Table 3.10.1 of the proposal.
+37 tests, matching Table 3.10.1 of the proposal. To run them through the Turso client as well:
+`BEEN_TEST_DB=turso python -m pytest -v`.
 
 ## Stack
 
-Python 3 + Flask (backend), SQLite (database), plain HTML, CSS and JavaScript modules (frontend). No build step.
+Python 3 + Flask (backend), SQLite locally or Turso online (database), plain HTML, CSS and JavaScript
+modules in `public/` (frontend). No build step. Deploys to Vercel as-is.

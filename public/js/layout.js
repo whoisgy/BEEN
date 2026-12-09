@@ -14,6 +14,7 @@ import { api } from "./api.js";
 import { $, h, TICK, avatar, toast } from "./ui.js";
 
 let currentUser = null;
+let site = { dev_mailbox: false };   // facts about this deployment, from /api/me
 
 /**
  * access: "public"  — anyone
@@ -25,7 +26,9 @@ let currentUser = null;
 export async function initPage({ access = "public", verified = false, role = null } = {}) {
   let me = null;
   try {
-    me = (await api.get("/api/me")).user;
+    const res = await api.get("/api/me");
+    me = res.user;
+    site = res.site || site;
   } catch {
     /* server down: render as logged out */
   }
@@ -41,7 +44,7 @@ export async function initPage({ access = "public", verified = false, role = nul
   if (me && verified && !me.email_verified) {
     main.replaceChildren(h("div", { class: "panel narrow" },
       h("h1", {}, "Verify your email first"),
-      h("p", {}, `We sent a link to ${me.email}. Open it to start booking sessions, messaging tutors and tutoring.`),
+      h("p", {}, `We sent a link to ${me.email}. Open it to start booking sessions, messaging tutors and tutoring. Check your spam folder if you can't see it.`),
       resendButton()));
     return null;
   }
@@ -58,6 +61,7 @@ export async function initPage({ access = "public", verified = false, role = nul
 }
 
 export const getUser = () => currentUser;
+export const getSite = () => site;
 export const isTutor = (me) => !!(me && me.tutor);
 
 function redirect(url) {
@@ -106,7 +110,7 @@ function renderHeader(me) {
       h("a", { href: "/profile.html" }, "Profile and settings"),
       me.tutor ? h("a", { href: `/tutor.html?id=${me.user_id}` }, "See my public profile") : null,
       h("a", { href: "/notifications.html" }, "Notifications"),
-      h("a", { href: "/mailbox.html" }, "Test mailbox"),
+      site.dev_mailbox ? h("a", { href: "/mailbox.html" }, "Test mailbox") : null,
       h("button", {
         type: "button",
         onclick: async () => { await api.post("/api/auth/logout"); location.href = "/"; },
@@ -144,7 +148,7 @@ function renderHeader(me) {
       h("div", { class: "bar" },
         h("span", {}, "Verify your email to book sessions and message tutors."),
         resendButton(),
-        h("a", { href: "/mailbox.html" }, "Open the test mailbox"))));
+        site.dev_mailbox ? h("a", { href: "/mailbox.html" }, "Open the test mailbox") : null)));
   }
 }
 

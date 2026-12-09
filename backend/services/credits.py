@@ -1,4 +1,4 @@
-"""
+r"""
 Simulated credit wallet — the money logic (Sections 1.6.4 and 3.6).
 
 Every wallet has two numbers:

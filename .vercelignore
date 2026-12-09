@@ -1,0 +1,6 @@
+instance/
+tests/
+.venv/
+.env
+.env.local
+*.md

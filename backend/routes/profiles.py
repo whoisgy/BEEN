@@ -1,13 +1,13 @@
 """
 "My account": learner profile, tutor profile, profile picture (Sections 3.3.1, 3.3.2).
 """
-import os
+import base64
 import secrets
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 
 from ..db import get_db, now, one, rows, transaction
-from ..errors import bad_request, forbidden
+from ..errors import bad_request, forbidden, not_found
 from ..security import current_user, has_role, login_required, verified_required
 from ..services.credits import get_wallet
 from ..validation import body, choice, integer, string_list, text
@@ -15,7 +15,10 @@ from .tutors import tutor_details
 
 bp = Blueprint("profiles", __name__, url_prefix="/api/me")
 
-IMAGE_SIGNATURES = {b"\x89PNG": "png", b"\xff\xd8\xff": "jpg"}
+IMAGE_SIGNATURES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg"}
+
+# A second blueprint for the public photo URL, which isn't under /api/me.
+images_bp = Blueprint("images", __name__)
 
 
 def _public_user(u):
@@ -28,15 +31,17 @@ def _public_user(u):
 @bp.get("")
 def me():
     user = current_user()
+    # Facts about the site the pages need (e.g. whether to show the test mailbox link).
+    site = {"dev_mailbox": current_app.config["DEV_MAILBOX"]}
     if not user:
-        return jsonify(user=None)
+        return jsonify(user=None, site=site)
     db = get_db()
     data = _public_user(user)
     data["wallet"] = get_wallet(db, user["user_id"])
     data["tutor"] = None
     if one(db.execute("SELECT 1 FROM tutor_profiles WHERE user_id = ?", (user["user_id"],))):
         data["tutor"] = tutor_details(db, user["user_id"], include_unlisted=True)
-    return jsonify(user=data)
+    return jsonify(user=data, site=site)
 
 
 @bp.get("/summary")
@@ -74,18 +79,34 @@ def upload_avatar():
     f = request.files.get("image")
     if not f:
         raise bad_request("Choose an image to upload.")
-    head = f.stream.read(8)
-    f.stream.seek(0)
-    ext = next((e for sig, e in IMAGE_SIGNATURES.items() if head.startswith(sig)), None)
+    data = f.read(current_app.config["MAX_AVATAR_BYTES"] + 1)
+    if len(data) > current_app.config["MAX_AVATAR_BYTES"]:
+        raise bad_request("That image is too big. Use one under 400 KB.")
     # Check the file's actual bytes, not its name: renaming virus.exe to cat.png doesn't fool this.
-    if not ext:
+    mime = next((m for sig, m in IMAGE_SIGNATURES.items() if data.startswith(sig)), None)
+    if not mime:
         raise bad_request("Upload a PNG or JPEG image.")
+
+    # Stored in the database (as base64 text), because Vercel has no permanent disk.
     uid = current_user()["user_id"]
-    name = f"u{uid}_{secrets.token_hex(6)}.{ext}"     # our own random name, never the user's filename
-    f.save(os.path.join(current_app.config["UPLOAD_FOLDER"], name))
-    get_db().execute("UPDATE users SET profile_image = ?, updated_at = ? WHERE user_id = ?",
-                     (f"/uploads/{name}", now(), uid))
-    return jsonify(ok=True, profile_image=f"/uploads/{name}")
+    db = get_db()
+    with transaction(db):
+        db.execute("DELETE FROM profile_images WHERE user_id = ?", (uid,))
+        db.execute("INSERT INTO profile_images (user_id, mime_type, data, updated_at) VALUES (?, ?, ?, ?)",
+                   (uid, mime, base64.b64encode(data).decode("ascii"), now()))
+        # ?v=... changes on every upload, so browsers don't keep showing the old cached photo.
+        url = f"/api/users/{uid}/photo?v={secrets.token_hex(4)}"
+        db.execute("UPDATE users SET profile_image = ?, updated_at = ? WHERE user_id = ?", (url, now(), uid))
+    return jsonify(ok=True, profile_image=url)
+
+
+@images_bp.get("/api/users/<int:user_id>/photo")
+def photo(user_id):
+    row = one(get_db().execute("SELECT mime_type, data FROM profile_images WHERE user_id = ?", (user_id,)))
+    if not row:
+        raise not_found("No photo.")
+    return Response(base64.b64decode(row["data"]), mimetype=row["mime_type"],
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 @bp.put("/tutor")

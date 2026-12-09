@@ -9,6 +9,7 @@ Dates are relative to *today*, so the demo always has upcoming sessions.
 from datetime import date, datetime, timedelta
 
 from werkzeug.security import generate_password_hash
+from .clock import local_now, local_today, stamp
 
 from .db import get_db, init_db
 from .services import bookings as svc
@@ -102,7 +103,7 @@ REVIEWS = [
 
 def seed(app):
     path = app.config["DATABASE"]
-    init_db(path)
+    init_db(path, app.config.get("DATABASE_AUTH_TOKEN"))
     with app.app_context():
         db = get_db()
         ids, subj, slots = {}, {}, {}
@@ -123,7 +124,7 @@ def seed(app):
             if email != "admin@been.test":
                 credits.allocate(db, uid, 200, "Starting credits for the pilot")
 
-        today = date.today()
+        today = local_today()
         db.execute("UPDATE credit_transactions SET created_at = ? WHERE transaction_type = 'allocation'",
                    ((today - timedelta(days=30)).isoformat() + " 09:00:00",))
         for email, t in TUTORS.items():
@@ -245,8 +246,9 @@ def seed(app):
             ("mei@been.test", "daniel@been.test", "Will do, thanks!"),
         ]:
             db.execute("INSERT INTO messages (sender_id, receiver_id, message_content, read_status, sent_at) "
-                       "VALUES (?, ?, ?, ?, datetime('now', 'localtime', '-3 hours'))",
-                       (ids[sender], ids[receiver], text, 1 if receiver == "daniel@been.test" else 0))
-    print(f"Seeded {path}")
+                       "VALUES (?, ?, ?, ?, ?)",
+                       (ids[sender], ids[receiver], text, 1 if receiver == "daniel@been.test" else 0,
+                        stamp(local_now() - timedelta(hours=3))))
+    print("Seeded", "the Turso database" if path.startswith(("libsql", "http")) else path)
     print("Log in as mei@been.test / Password123 (learner), daniel@been.test / Password123 (tutor),")
     print("or admin@been.test / Admin12345 (administrator).")

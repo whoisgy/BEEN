@@ -5,6 +5,7 @@ call services/bookings.py, and return JSON. The rules live in the service.
 from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, request
+from ..clock import local_now
 
 from ..db import get_db, one, rows
 from ..errors import forbidden
@@ -20,7 +21,7 @@ def available_actions(user, b, has_review):
     the service functions check every rule again when a button is pressed."""
     me = user["user_id"]
     is_learner, is_tutor = me == b["learner_id"], me == b["tutor_id"]
-    started = datetime.now() >= session_start(b)
+    started = local_now() >= session_start(b)
     s = b["booking_status"]
     acts = []
     if is_tutor and s == "pending":

@@ -11,6 +11,7 @@ handleForm($("#register-form"), async (data) => {
   if (data.password.length < 8 || !/[A-Za-z]/.test(data.password) || !/\d/.test(data.password)) {
     throw new Error("Password must be at least 8 characters, with a letter and a number.");
   }
-  await api.post("/api/auth/register", data);
-  location.href = data.role === "tutor" ? "/profile.html?welcome=tutor#tutor" : "/dashboard.html?welcome=1";
+  const res = await api.post("/api/auth/register", data);
+  const emailFlag = res.email_sent ? "" : "&email=failed";
+  location.href = data.role === "tutor" ? `/profile.html?welcome=tutor${emailFlag}#tutor` : `/dashboard.html?welcome=1${emailFlag}`;
 });

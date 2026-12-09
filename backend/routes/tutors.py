@@ -8,6 +8,7 @@ the SQL string — that's what makes it immune to SQL injection.
 from datetime import datetime
 
 from flask import Blueprint, jsonify, request
+from ..clock import local_now
 
 from ..db import get_db, one, rows
 from ..errors import not_found
@@ -58,8 +59,8 @@ def tutor_details(db, user_id, include_unlisted=False):
 def search():
     a = request.args
     db = get_db()
-    today = datetime.now().strftime("%Y-%m-%d")
-    nowhm = datetime.now().strftime("%H:%M")
+    today = local_now().strftime("%Y-%m-%d")
+    nowhm = local_now().strftime("%H:%M")
 
     # Subquery: each tutor's earliest open future slot (used for filter + sort).
     sql = ["""
@@ -156,8 +157,8 @@ def profile(user_id):
 @bp.get("/tutors/<int:user_id>/availability")
 def open_slots(user_id):
     db = get_db()
-    today = datetime.now().strftime("%Y-%m-%d")
-    nowhm = datetime.now().strftime("%H:%M")
+    today = local_now().strftime("%Y-%m-%d")
+    nowhm = local_now().strftime("%H:%M")
     return jsonify(rows(db.execute("""
         SELECT a.availability_id, a.available_date, a.start_time, a.end_time
         FROM availability a JOIN tutor_profiles tp ON tp.tutor_profile_id = a.tutor_profile_id

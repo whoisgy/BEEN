@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime
 
 from flask import Blueprint, jsonify
+from ..clock import local_now
 
 from ..db import get_db, now, one, rows, transaction
 from ..errors import bad_request, conflict, forbidden, not_found
@@ -45,7 +46,7 @@ def open_dispute(booking_id):
             raise forbidden()
         if b["booking_status"] != "confirmed":
             raise conflict("You can only dispute a confirmed session.")
-        if datetime.now() < session_start(b):
+        if local_now() < session_start(b):
             raise conflict("You can open a dispute once the session time has started. To call it off, cancel instead.")
         try:
             did = db.execute("INSERT INTO disputes (booking_id, submitted_by, dispute_category, description) "

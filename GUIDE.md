@@ -27,6 +27,10 @@ you would build the project from scratch.
 19. [Decisions the proposal left open](#19-decisions-the-proposal-left-open)
 20. [Going further](#20-going-further)
 21. [API reference](#21-api-reference)
+22. [Running on Vercel: what changed and why](#22-running-on-vercel-what-changed-and-why)
+
+> **Deploying?** Follow [DEPLOY.md](DEPLOY.md) for the click-by-click steps. Section 22 below explains the
+> code changes that make Vercel work.
 
 ---
 
@@ -35,7 +39,7 @@ you would build the project from scratch.
 Use the site for ten minutes before reading code. Everything below is easier once you've clicked through it.
 
 ```bash
-pip install -r requirements.txt     # installs Flask (and pytest)
+pip install -r requirements-dev.txt # installs Flask (and pytest)
 python run.py --seed                # creates instance/been.db with demo data, starts the server
 ```
 
@@ -55,7 +59,7 @@ Your proposal (Section 3.2) describes a **three-layer architecture**. The code f
 
 ```
 ┌──────────────────────────── PRESENTATION LAYER ────────────────────────────┐
-│  frontend/   HTML pages + CSS + JavaScript, running in the user's browser   │
+│  public/     HTML pages + CSS + JavaScript, running in the user's browser   │
 │              Talks to the backend only through fetch() calls to /api/...   │
 └───────────────────────────────────┬────────────────────────────────────────┘
                                     │  HTTP + JSON
@@ -68,7 +72,7 @@ Your proposal (Section 3.2) describes a **three-layer architecture**. The code f
 └───────────────────────────────────┬────────────────────────────────────────┘
                                     │  SQL
 ┌───────────────────────────────────▼──── DATA LAYER ────────────────────────┐
-│  backend/schema.sql  tables + constraints     instance/been.db  the data   │
+│  backend/schema.sql  tables + constraints   been.db file, or Turso online  │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -86,7 +90,7 @@ and the backend replies with JSON like `{"booking_status": "confirmed", ...}` or
 |---|---|
 | **Python + Flask** | Small, readable, easy to explain in a viva. A route is just a function with a decorator. |
 | **SQLite** | A whole database in one file, built into Python. Supports real transactions and constraints, which your credit logic needs (3.9 "database-transaction support"). Swap to PostgreSQL later with few changes. |
-| **Plain JavaScript modules** | No React, no build step, nothing hidden. Every line that runs in the browser is in `frontend/js/`. |
+| **Plain JavaScript modules** | No React, no build step, nothing hidden. Every line that runs in the browser is in `public/js/`. |
 | **Multi-page site** | Each page is one HTML file plus one script. Easy to find what you're looking for. |
 
 ---
@@ -95,16 +99,24 @@ and the backend replies with JSON like `{"booking_status": "confirmed", ...}` or
 
 ```
 BEEN/
-├── run.py                    Start the server (and seed demo data)
-├── requirements.txt          Python packages: Flask, pytest
+├── run.py                    Start the server on your laptop (and seed demo data)
+├── app.py                    Entry point Vercel looks for (just builds the app)
+├── manage.py                 Database chores: check, init, seed, create-admin, emails
+├── requirements.txt          Packages the live site needs: Flask, tzdata
+├── requirements-dev.txt      ...plus pytest, for your laptop
+├── .env.example              Template for your settings (copy to .env)
 ├── README.md                 Quick start
 ├── GUIDE.md                  This file
+├── DEPLOY.md                 Step-by-step: Vercel + Turso + Gmail
 │
 ├── backend/                  APPLICATION + DATA LAYER
 │   ├── __init__.py           create_app(): builds the Flask app, hooks, error handlers
 │   ├── config.py             All settings and policy numbers (fees, freeze window...)
 │   ├── schema.sql            Every table, constraint and index
 │   ├── db.py                 Database connection + transaction() helper
+│   ├── turso.py              sqlite3-lookalike client for a Turso database over HTTPS
+│   ├── clock.py              The time, always in Malaysia time (servers run on UTC)
+│   ├── env.py                Reads your .env file
 │   ├── errors.py             ApiError: "fail with this message and this status"
 │   ├── security.py           Sessions, current_user(), @login_required, @role_required
 │   ├── validation.py         Checks for user input (text, numbers, emails, dates)
@@ -113,7 +125,8 @@ BEEN/
 │   │   ├── bookings.py       Booking state machine: request, accept, confirm, cancel, complete
 │   │   ├── credits.py        Wallet: reserve, settle (transfer/refund), allocate
 │   │   ├── badges.py         Tutor stats + badge rules
-│   │   └── notifications.py  notify(), send_email() (simulated)
+│   │   ├── notifications.py  notify(): in-app notifications
+│   │   └── email.py          send_email(): store, or send via Gmail SMTP / Resend
 │   └── routes/               HTTP ENDPOINTS (/api/...)
 │       ├── auth.py           register, login, verify email, reset password
 │       ├── profiles.py       /api/me: my details, tutor profile, photo
@@ -128,7 +141,7 @@ BEEN/
 │       ├── reports.py        report a user or review
 │       └── admin.py          users, credits, modules, moderation, stats
 │
-├── frontend/                 PRESENTATION LAYER
+├── public/                   PRESENTATION LAYER (named public/ because Vercel serves this folder)
 │   ├── *.html                One file per page (index, search, tutor, booking, ...)
 │   ├── css/styles.css        All styling, with design tokens at the top
 │   ├── img/favicon.svg
@@ -138,11 +151,13 @@ BEEN/
 │       ├── layout.js         Header, footer, access rules, unread counts
 │       └── pages/*.js        One script per page
 │
-├── tests/test_functional.py  33 tests mirroring Table 3.10.1
-└── instance/                 Created at runtime: been.db and uploaded photos
+├── tests/
+│   ├── test_functional.py    37 tests mirroring Table 3.10.1, plus deployment features
+│   └── fake_turso.py         Pretend Turso server, so tests can run through turso.py
+└── instance/                 Created at runtime on your laptop: been.db
 ```
 
-**Rule of thumb for finding code:** if it's about *what the user sees*, look in `frontend/`. If it's
+**Rule of thumb for finding code:** if it's about *what the user sees*, look in `public/`. If it's
 about *what is allowed*, look in `backend/services/`. If it's about *which URL does what*, look in
 `backend/routes/`.
 
@@ -174,7 +189,8 @@ Each table matches an entity in Section 3.8. Names are converted to SQL style (`
 | Dispute | `disputes` | Plus `tutor_share` (the % the tutor got) |
 | *(new)* | `dispute_evidence` | Figure 3.1 has "Submit evidence" from both sides |
 | Report, Badge, Tutor Badge, Administrative Action | `reports`, `badges`, `tutor_badges`, `admin_actions` | |
-| *(new)* | `email_tokens`, `outbox` | Verification/reset links and the simulated mailbox |
+| *(new)* | `email_tokens`, `outbox` | Verification/reset links, and a record of every email |
+| *(new)* | `login_failures`, `profile_images` | Brute-force counter and photos, kept in the database for Vercel (Section 22) |
 | *(new)* | `request_log` | "Basic platform activity and performance records" (1.6.3 item 26) |
 
 ### 4.2 Letting the database enforce the rules
@@ -277,8 +293,9 @@ can build a separate app with a different database (see `tests/`).
 
 `create_app()` does four things:
 
-1. **Serves the frontend.** `Flask(__name__, static_folder=FRONTEND_DIR, static_url_path="")` means a
-   request for `/search.html` returns `frontend/search.html`. The same server delivers both the pages and the API.
+1. **Serves the frontend.** `Flask(__name__, static_folder=PUBLIC_DIR, static_url_path="")` means a
+   request for `/search.html` returns `public/search.html`. On your laptop the same server delivers both the
+   pages and the API. On Vercel, its CDN serves `public/` directly and Flask only handles `/api/...`.
 2. **Registers blueprints.** Each file in `routes/` defines `bp = Blueprint(..., url_prefix="/api/...")`.
    Registering them adds all their URLs to the app.
 3. **Adds hooks** that run on every request:
@@ -380,16 +397,27 @@ link works once.
 Unverified users can log in and look around, but `@verified_required` blocks booking, messaging and
 tutoring ("Unverified accounts will have limited access", 3.3).
 
-### Simulated email
+### Email
 
-`services/notifications.py → send_email()` writes to the `outbox` table and prints to the terminal.
-`/mailbox.html` reads the outbox so you can click links while testing. **To send real email later**, replace
-only that function's body with an SMTP or email-API call.
+`services/email.py → send_email()` always records the email in the `outbox` table, and then, depending on
+`BEEN_EMAIL_BACKEND`:
+
+- `outbox` (default): sends nothing and prints it to the terminal. `/mailbox.html` shows the outbox so you can
+  click links while testing.
+- `smtp`: sends through an SMTP server such as Gmail, using Python's built-in `smtplib`.
+- `resend`: sends through Resend's HTTP API with `urllib`.
+
+Two design points. The email is sent **after** the database transaction commits, so a slow mail server never
+keeps the database locked. And a failed send **doesn't undo the sign-up**: the account is created, the
+outbox row is marked `failed` with the reason, and the user sees "Send the link again". Setup steps are in
+DEPLOY.md.
 
 ### Login (`POST /api/auth/login`)
 
 - Same error for "no such email" and "wrong password", so the form can't be used to discover who has an account.
-- After 5 failures for one email within 10 minutes, it answers 429 (brute-force protection).
+- After 5 failures for one email within 10 minutes, it answers 429 (brute-force protection). Failures are
+  counted in the `login_failures` table rather than in memory, because on Vercel each request may run on a
+  different server.
 - `session.clear()` before setting the new user id prevents **session fixation**.
 
 ### Forgot / reset password
@@ -411,7 +439,8 @@ account exists. The reset token expires after 30 minutes and works once.
 rows, insert new ones) inside a transaction. That's simpler than working out which individual rows changed.
 
 **Profile photo upload** checks the file's first bytes ("magic numbers") to confirm it's really a PNG or
-JPEG, not just named like one, and saves it under a random name.
+JPEG, not just named like one. It's stored in the `profile_images` table as base64 text and served from
+`/api/users/<id>/photo`, because Vercel has no permanent disk to save files on.
 
 ### 7.2 Search (`GET /api/tutors`, `routes/tutors.py → search()`)
 
@@ -882,14 +911,15 @@ Mapped to your review checklist in Section 3.10.4:
 | CSRF | Custom header required on every state change, plus `SameSite=Lax` cookies | `__init__.py`, `api.js` |
 | Secure error handling | Generic 500 message; details only in server logs | `__init__.py` |
 | Admin restrictions | Admin can't suspend themselves; all actions logged; only booking-linked messages visible in disputes | `admin.py`, `disputes.py` |
-| Brute force | 5 failed logins per email per 10 min | `auth.py` |
+| Brute force | 5 failed logins per email per 10 min, counted in the database | `auth.py` |
 | Clickjacking | `X-Frame-Options: DENY` | `__init__.py` |
-| File upload | Type checked by content, random filename, 2 MB request limit | `profiles.py`, `config.py` |
+| File upload | Type checked by content, 400 KB limit, stored in the database (no file paths involved) | `profiles.py`, `config.py` |
+| Secrets | Read from environment variables / `.env`, never committed; app refuses to start on Vercel with the default secret key | `config.py`, `__init__.py` |
 | Open redirect | `?next=` only followed if it's a local path | `login.js` |
 
-**Before deploying for real:** set `BEEN_SECRET_KEY` to a long random value, set `BEEN_DEV_MAILBOX=0`
-(the test mailbox shows every email to anyone), serve over HTTPS with `BEEN_HTTPS=1`, and run behind a
-production server (e.g. `gunicorn "backend:create_app()"`) instead of Flask's development server.
+**Before deploying for real:** set `BEEN_SECRET_KEY` to a long random value and keep the test mailbox off
+(it shows every email to anyone). On Vercel both are enforced automatically: the app won't start with the
+default key, the mailbox is off unless `BEEN_DEV_MAILBOX=1`, and session cookies are HTTPS-only.
 
 ---
 
@@ -898,6 +928,16 @@ production server (e.g. `gunicorn "backend:create_app()"`) instead of Flask's de
 ```bash
 python -m pytest -v
 ```
+
+To run the same tests through the Turso client (`backend/turso.py`) instead of a local file:
+
+```bash
+BEEN_TEST_DB=turso python -m pytest -v
+```
+
+This starts `tests/fake_turso.py`, a pretend Turso server that speaks the same HTTP protocol but stores data
+in a local file. If all tests pass both ways, the Turso client behaves exactly like `sqlite3` for everything
+BEEN does.
 
 `tests/test_functional.py` gives each test a fresh copy of the demo database. The tests map to Table 3.10.1:
 
@@ -952,7 +992,7 @@ them: most are one line in `config.py`.
 | Admin and messages | Admins see only messages linked to a disputed booking | 2.7: access "limited to information required" |
 | Deposit / withdraw | Shown, disabled, labelled "future phase" | 3.6 lists them; 1.6.4 and 1.6.6 exclude them |
 | Starting credits | 0; admins allocate. `BEEN_STARTING_CREDITS=100` gives new accounts credits for usability testing | 1.6.4 |
-| Email | Simulated (outbox table + test mailbox) | No mail server needed for the prototype |
+| Email | Stored in the outbox by default; real sending via Gmail SMTP or Resend when configured | Works offline for development, and for real once deployed |
 | Extra tables | `tutor_skills`, `dispute_evidence`, `email_tokens`, `outbox`, `request_log` | Needed by features the proposal describes but the ERD didn't include |
 | "Session" step | No in-app session room; meeting place or link is a booking field | 1.6.5: sessions happen in person or on an external platform |
 
@@ -971,8 +1011,8 @@ them: most are one line in `config.py`.
 
 **Future work** your proposal already lists: real payments (replace `credits.allocate` with a payment
 webhook), built-in video, calendar sync, AI tutor recommendations, mobile apps, multi-university support.
-Larger scale would mean PostgreSQL (the SQL is mostly portable), Redis for the login limiter, and
-WebSockets for messages.
+Larger scale would mean PostgreSQL (the SQL is mostly portable), file storage such as Vercel Blob for
+photos, and WebSockets for messages.
 
 ---
 
@@ -989,7 +1029,8 @@ All endpoints return JSON. Errors are `{"error": "message"}`. State-changing req
 | POST | `/api/auth/resend-verification` | user | New verification link |
 | POST | `/api/auth/forgot` · `/reset` | anyone | Password reset |
 | POST | `/api/auth/change-password` | user | Change password |
-| GET | `/api/auth/dev-outbox` | anyone (dev only) | Simulated emails |
+| GET | `/api/auth/dev-outbox` | anyone (dev only) | Stored emails |
+| GET | `/api/users/<id>/photo` | anyone | Profile photo |
 | GET | `/api/me` | anyone | Current user, or `null` |
 | PUT | `/api/me` | user | Update details |
 | GET | `/api/me/summary` | user | Unread counts |
@@ -1026,3 +1067,85 @@ All endpoints return JSON. Errors are `{"error": "message"}`. State-changing req
 | POST | `/api/admin/disputes/<id>/status` · `/resolve` | admin | Handle dispute |
 | POST | `/api/admin/reports/<id>` | admin | Resolve report |
 | POST | `/api/admin/reviews/<id>/status` | admin | Hide/show review |
+
+
+---
+
+## 22. Running on Vercel: what changed and why
+
+On your laptop, BEEN is one program that runs continuously and keeps its data in `instance/been.db`. Vercel
+works differently: it runs your Flask app as a **serverless function**. Each request may start a fresh copy
+of the app on any of several servers, the copy is thrown away later, and **nothing written to disk
+survives**. Everything below follows from that.
+
+### 22.1 Where Vercel finds things
+
+- **`app.py`** at the top of the project contains `app = create_app()`. Vercel looks for exactly that: a file
+  called `app.py` with a variable called `app`.
+- **`public/`** is served straight from Vercel's CDN (a network of fast file servers), without running
+  Python at all. That's why the frontend folder was renamed. Requests the CDN can't answer, like `/api/...`,
+  go to Flask.
+- **`requirements.txt`** lists only what the live site needs (Flask, tzdata). pytest moved to
+  `requirements-dev.txt`. `.vercelignore` keeps tests and local files out of the upload.
+
+### 22.2 The database: `turso.py`
+
+A SQLite file can't live on Vercel, so the data moves to **Turso**, which hosts SQLite databases online. The
+SQL, the schema and every constraint stay identical. Only the connection changes.
+
+`db.connect()` looks at the `DATABASE` setting. A file path gives a normal `sqlite3` connection. A
+`libsql://...` URL gives a `TursoConnection` from `backend/turso.py`. That class copies the parts of
+`sqlite3` that BEEN uses (`execute`, `executemany`, `executescript`, `fetchone`, `fetchall`, `rowcount`,
+`lastrowid`, and rows you read with `row["column"]`), so **no other file had to change**.
+
+How it works inside:
+
+1. `execute(sql, params)` turns the query into JSON and sends it with `POST {url}/v2/pipeline`. Values
+   carry their type: `{"type": "integer", "value": "42"}`. Integers travel as strings so very large numbers
+   don't lose precision.
+2. Turso replies with the column names, rows and `affected_row_count`. The class wraps them in `Row` and
+   `Cursor` objects that behave like `sqlite3`'s.
+3. **Transactions across HTTP requests.** Each reply includes a **baton**, a ticket for "the same database
+   connection". The client sends the latest baton with every request, so `BEGIN IMMEDIATE`, the credit
+   updates and `COMMIT` all run on one connection, and `with transaction(db):` keeps its all-or-nothing
+   guarantee.
+4. Errors come back as `sqlite3.IntegrityError` or `sqlite3.OperationalError`, so code like
+   `except sqlite3.IntegrityError:` (catching a duplicate review) works unchanged.
+
+The cost: every query is a network round trip of a few milliseconds instead of a file read. That's why
+DEPLOY.md asks you to put the Vercel function in the same region as the database.
+
+### 22.3 Time zones: `clock.py`
+
+Vercel's servers run on UTC, eight hours behind Malaysia. If the code asked the server for the time, a 2pm
+session would look like it started at 6am, and the 24-hour cancellation rule would be off by eight hours.
+Every `datetime.now()` became `local_now()` from `clock.py`, which always answers in `Asia/Kuala_Lumpur`.
+The defaults in `schema.sql` use `datetime('now', '+8 hours')` for the same reason (Malaysia has no daylight
+saving, so the offset never changes).
+
+### 22.4 Anything that used memory or disk
+
+| Feature | Before | Now | Why |
+|---|---|---|---|
+| Failed-login counter | Python dictionary in memory | `login_failures` table | Each server copy has its own memory, so a counter in memory could be dodged |
+| Profile photos | Files in `instance/uploads/` | `profile_images` table, served by `/api/users/<id>/photo` | Files disappear on Vercel |
+| Email | Stored only | Sent via SMTP or Resend, and recorded with its status | Real users need real email |
+
+### 22.5 Settings from the environment
+
+All settings are read from **environment variables** in `config.py`. On your laptop they come from a
+`.env` file, which `env.py` loads before `config.py` runs. On Vercel you enter them in the project settings.
+Secrets (database token, email password, secret key) are never in the code or on GitHub.
+
+`config.py` also checks `VERCEL=1`, which Vercel sets automatically, and switches to safe defaults there:
+HTTPS-only cookies, test mailbox off, and Flask's static folder off. `create_app()` refuses to start on
+Vercel without a real secret key or a Turso database, so a missing setting fails loudly instead of quietly
+running insecurely. `ProxyFix` makes Flask trust Vercel's forwarded headers, so generated links say
+`https://`.
+
+### 22.6 Commands for the online database: `manage.py`
+
+`manage.py` uses the same settings as the app, so with your Turso details in `.env` it works on the live
+database from your laptop: `check` shows table counts, `seed`/`init` create the tables, `create-admin` adds
+an administrator, `add-credits` gives an account credits, and `emails` shows whether recent emails were
+sent or why they failed.

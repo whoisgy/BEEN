@@ -4,6 +4,7 @@ Tutor availability (Section 3.5): tutors publish the times they're free.
 from datetime import date, datetime, timedelta
 
 from flask import Blueprint, current_app, jsonify
+from ..clock import local_now, local_today
 
 from ..db import get_db, one, rows, transaction
 from ..errors import bad_request, conflict, forbidden, not_found
@@ -26,7 +27,7 @@ def _profile_id(db, user_id):
 def list_slots():
     db = get_db()
     pid = _profile_id(db, current_user()["user_id"])
-    today = date.today().isoformat()
+    today = local_today().isoformat()
     return jsonify(rows(db.execute("""
         SELECT a.*, b.booking_id, b.booking_status, u.full_name AS learner_name
         FROM availability a
@@ -51,7 +52,7 @@ def add_slots():
     length = minutes_between(start, end)
     if length < cfg["MIN_SLOT_MINUTES"] or length > cfg["MAX_SLOT_MINUTES"]:
         raise bad_request(f"A slot must be {cfg['MIN_SLOT_MINUTES']} to {cfg['MAX_SLOT_MINUTES']} minutes long.")
-    if datetime.combine(first, datetime.strptime(start, "%H:%M").time()) <= datetime.now():
+    if datetime.combine(first, datetime.strptime(start, "%H:%M").time()) <= local_now():
         raise bad_request("Pick a time in the future.")
 
     db = get_db()

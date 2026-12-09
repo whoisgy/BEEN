@@ -1,4 +1,4 @@
-"""
+r"""
 Booking workflow — the business rules of Section 3.5, 3.6.2 and 3.6.3.
 
 A booking moves through states like a board game piece. It can only move
@@ -19,6 +19,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from flask import current_app
+from ..clock import local_now
 
 from ..db import now, one, rows, transaction
 from ..errors import bad_request, conflict, forbidden, not_found
@@ -108,7 +109,7 @@ def _open_slot(db, availability_id, tutor_user_id=None):
         raise not_found("That time slot doesn't exist.")
     if slot["availability_status"] != "open":
         raise conflict("That time slot is no longer available.")
-    if session_start(slot, "available_date", "start_time") <= datetime.now():
+    if session_start(slot, "available_date", "start_time") <= local_now():
         raise conflict("That time slot has already started.")
     return slot
 
@@ -270,10 +271,10 @@ def cancel(db, user, booking_id, reason=None):
 
         if b["booking_status"] == "confirmed":
             start = session_start(b)
-            if datetime.now() >= start:
+            if local_now() >= start:
                 raise conflict("This session has already started. Confirm completion or open a dispute instead.")
             amount = b["credit_amount"]
-            if start - datetime.now() >= timedelta(hours=cfg["CANCEL_FREEZE_HOURS"]):
+            if start - local_now() >= timedelta(hours=cfg["CANCEL_FREEZE_HOURS"]):
                 credits.settle(db, b, 0, amount, note="Cancelled before the freeze window: full refund")
                 outcome = f"All {amount} credits were returned to the learner."
             else:
@@ -309,7 +310,7 @@ def complete(db, learner, booking_id):
         _require_learner(learner, b)
         if b["booking_status"] != "confirmed":
             raise conflict("Only confirmed sessions can be marked complete.")
-        if datetime.now() < session_start(b):
+        if local_now() < session_start(b):
             raise conflict("You can confirm completion once the session has started.")
         credits.settle(db, b, b["credit_amount"], 0, note="Session completed")
         set_status(db, b, "completed", "Completed. Credits were transferred to the tutor.")

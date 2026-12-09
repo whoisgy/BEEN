@@ -4,9 +4,11 @@ Administration (Sections 1.6.3 item 25-26, 3.3.3). Every endpoint here is
 """
 import sqlite3
 from collections import defaultdict
+from datetime import timedelta
 
 from flask import Blueprint, jsonify, request
 
+from ..clock import local_now, stamp
 from ..db import get_db, now, one, rows, transaction
 from ..errors import bad_request, conflict, not_found
 from ..security import current_user, log_admin_action, role_required
@@ -40,8 +42,9 @@ def overview():
     # Performance records (Section 3.10.2): average and 95th-percentile response time per endpoint.
     samples = defaultdict(list)
     errors = defaultdict(int)
+    week_ago = stamp(local_now() - timedelta(days=7))
     for r in db.execute("SELECT method, path, status_code, duration_ms FROM request_log "
-                        "WHERE created_at >= datetime('now', 'localtime', '-7 days')"):
+                        "WHERE created_at >= ?", (week_ago,)):
         key = f'{r["method"]} {r["path"]}'
         samples[key].append(r["duration_ms"])
         errors[key] += r["status_code"] >= 500

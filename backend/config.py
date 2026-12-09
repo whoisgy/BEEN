@@ -1,34 +1,62 @@
 """
 Configuration — every setting the app needs, in one place.
 
-Values can be overridden with environment variables, so you never have to
-edit code to change, say, the secret key on a real server.
+Settings come from environment variables, so the same code runs on your
+laptop and on Vercel; only the variables change. On your laptop you can put
+them in a file called .env (see .env.example). On Vercel you set them in
+Project Settings -> Environment Variables.
 """
 import os
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# Vercel sets VERCEL=1 in every deployment. We use it to pick safe defaults.
+ON_VERCEL = os.environ.get("VERCEL") == "1"
+
+
+def _flag(name, default):
+    return os.environ.get(name, "1" if default else "0") == "1"
+
 
 class Config:
-    # Signs the session cookie. MUST be changed to a long random value in production.
+    # Signs the session cookie. On Vercel the app refuses to start without a real one.
     SECRET_KEY = os.environ.get("BEEN_SECRET_KEY", "dev-only-change-me")
 
-    DATABASE = os.environ.get("BEEN_DATABASE", os.path.join(BASE_DIR, "instance", "been.db"))
-    UPLOAD_FOLDER = os.path.join(BASE_DIR, "instance", "uploads")
+    # Database: a local SQLite file by default, or Turso when TURSO_DATABASE_URL is set.
+    DATABASE = os.environ.get("TURSO_DATABASE_URL") or os.environ.get(
+        "BEEN_DATABASE", os.path.join(BASE_DIR, "instance", "been.db"))
+    DATABASE_AUTH_TOKEN = os.environ.get("TURSO_AUTH_TOKEN")
+
     MAX_CONTENT_LENGTH = 2 * 1024 * 1024          # reject request bodies over 2 MB
+    MAX_AVATAR_BYTES = 400 * 1024                 # profile photos are stored in the database
+
+    # The site's public address, used in email links, e.g. https://been.vercel.app
+    # If empty, the address of the current request is used.
+    APP_URL = os.environ.get("BEEN_APP_URL", "").rstrip("/")
 
     # Session cookie hardening (see GUIDE.md, "Security").
     SESSION_COOKIE_HTTPONLY = True                # JavaScript cannot read the cookie
     SESSION_COOKIE_SAMESITE = "Lax"               # not sent on cross-site POSTs
-    SESSION_COOKIE_SECURE = os.environ.get("BEEN_HTTPS") == "1"   # HTTPS-only when deployed
+    SESSION_COOKIE_SECURE = _flag("BEEN_HTTPS", ON_VERCEL)   # HTTPS-only when deployed
     PERMANENT_SESSION_LIFETIME = 60 * 60 * 24 * 7  # one week
 
-    # Only allow sign-ups from these email domains. Empty list = any domain.
-    # Example for a single-university pilot: ["sunway.edu.my", "imail.sunway.edu.my"]
-    ALLOWED_EMAIL_DOMAINS = [d for d in os.environ.get("BEEN_EMAIL_DOMAINS", "").split(",") if d]
+    # Only allow sign-ups from these email domains. Empty = any domain.
+    # Example for a single-university pilot: sunway.edu.my,imail.sunway.edu.my
+    ALLOWED_EMAIL_DOMAINS = [d.strip() for d in os.environ.get("BEEN_EMAIL_DOMAINS", "").split(",") if d.strip()]
 
-    # Show simulated emails at /mailbox.html. Turn OFF on a real server.
-    DEV_MAILBOX = os.environ.get("BEEN_DEV_MAILBOX", "1") == "1"
+    # Show stored emails at /mailbox.html. On by default locally, OFF on Vercel
+    # (it shows every user's verification links to anyone).
+    DEV_MAILBOX = _flag("BEEN_DEV_MAILBOX", not ON_VERCEL)
+
+    # --- Email (see services/email.py) ---------------------------------------
+    # "outbox" = don't send, just store (default)  |  "smtp"  |  "resend"
+    EMAIL_BACKEND = os.environ.get("BEEN_EMAIL_BACKEND", "outbox")
+    EMAIL_FROM = os.environ.get("BEEN_EMAIL_FROM", "BEEN <no-reply@been.test>")
+    SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+    SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
+    SMTP_USERNAME = os.environ.get("SMTP_USERNAME", "")
+    SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
+    RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "")
 
     # Credits given automatically to new accounts. The proposal says an admin
     # allocates credits (1.6.4), so this is 0; raise it for a closed usability test.
@@ -46,4 +74,8 @@ class Config:
 class TestConfig(Config):
     TESTING = True
     DATABASE = ":memory:"   # replaced with a temp file by the tests
+    DATABASE_AUTH_TOKEN = None
     DEV_MAILBOX = True
+    EMAIL_BACKEND = "outbox"
+    SESSION_COOKIE_SECURE = False
+

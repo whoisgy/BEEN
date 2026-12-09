@@ -18,8 +18,9 @@ const upcoming = all
 
 
 render(main,
-  params.get("welcome") ? h("div", { class: "callout" },
-    "Welcome to BEEN. Check your email for the verification link, then find a tutor for whatever you're stuck on.") : null,
+  params.get("welcome") ? h("div", { class: "callout" }, params.get("email") === "failed"
+    ? "Welcome to BEEN. Your account is ready, but we couldn't send the verification email. Use \"Send the link again\" above."
+    : "Welcome to BEEN. Check your email for the verification link, then find a tutor for whatever you're stuck on.") : null,
   h("div", { class: "page-head" },
     h("div", {}, h("h1", {}, `Hi, ${me.full_name}`),
       h("p", { class: "muted" }, todo.length ? `${todo.length} thing${todo.length > 1 ? "s" : ""} need${todo.length > 1 ? "" : "s"} you.` : "You're all caught up.")),

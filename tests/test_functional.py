@@ -2,33 +2,53 @@
 Functional tests — one test per row of Table 3.10.1 in the proposal,
 plus the reliability checks of Section 3.10.3.
 
-Run from the project folder:   python -m pytest -v
+Run from the project folder:
+    python -m pytest -v                       against a local SQLite file
+    BEEN_TEST_DB=turso python -m pytest -v    through the Turso client (backend/turso.py),
+                                              talking to the pretend server in fake_turso.py
+    (Windows PowerShell: $env:BEEN_TEST_DB="turso"; python -m pytest -v)
 
 Each test gets a brand-new database seeded with the demo data, so tests
-never affect each other (or your real instance/been.db).
+never affect each other (or your real database).
 """
-from datetime import date, timedelta
+import os
+import uuid
+from datetime import timedelta
 
 import pytest
 
 from backend import create_app
+from backend.clock import local_now, local_today
 from backend.config import TestConfig
 from backend.db import connect
 from backend.seed import seed
 
 HEADERS = {"X-Requested-With": "BEEN"}
+USE_TURSO = os.environ.get("BEEN_TEST_DB") == "turso"
+
+
+@pytest.fixture(scope="session")
+def fake_turso(tmp_path_factory):
+    from tests.fake_turso import FakeTurso
+    server = FakeTurso(str(tmp_path_factory.mktemp("turso")))
+    yield server
+    server.stop()
 
 
 @pytest.fixture
-def app(tmp_path):
-    app = create_app(TestConfig, DATABASE=str(tmp_path / "test.db"), UPLOAD_FOLDER=str(tmp_path / "up"))
+def app(tmp_path, request):
+    if USE_TURSO:
+        server = request.getfixturevalue("fake_turso")
+        app = create_app(TestConfig, DATABASE=server.url(uuid.uuid4().hex), DATABASE_AUTH_TOKEN=server.token)
+    else:
+        app = create_app(TestConfig, DATABASE=str(tmp_path / "test.db"))
     seed(app)
     return app
 
 
 @pytest.fixture
 def db(app):
-    conn = connect(app.config["DATABASE"])
+    conn = connect(app.config["DATABASE"], app.config["DATABASE_AUTH_TOKEN"])
     yield conn
     conn.close()
 
@@ -57,7 +77,7 @@ def open_slot(db, tutor_email, days_ahead=5, start="13:00", end="14:00"):
     """Create a fresh open slot for a tutor and return its id."""
     pid = db.execute("SELECT tutor_profile_id FROM tutor_profiles tp JOIN users u ON u.user_id = tp.user_id "
                      "WHERE u.email = ?", (tutor_email,)).fetchone()[0]
-    d = (date.today() + timedelta(days=days_ahead)).isoformat()
+    d = (local_today() + timedelta(days=days_ahead)).isoformat()
     return db.execute("INSERT INTO availability (tutor_profile_id, available_date, start_time, end_time) "
                       "VALUES (?, ?, ?, ?)", (pid, d, start, end)).lastrowid
 
@@ -88,7 +108,7 @@ def confirmed_booking(app, db, learner_email="arjun@been.test", days_ahead=5):
 def move_to_past(db, bid):
     """Pretend the session time has passed."""
     db.execute("UPDATE bookings SET session_date = ? WHERE booking_id = ?",
-               ((date.today() - timedelta(days=1)).isoformat(), bid))
+               ((local_today() - timedelta(days=1)).isoformat(), bid))
 
 
 # ------------------------------------------------------------------ accounts
@@ -162,7 +182,7 @@ def test_search_input_is_not_sql(app):
 
 
 def test_filter_by_availability(app, db):
-    day = (date.today() + timedelta(days=30)).isoformat()
+    day = (local_today() + timedelta(days=30)).isoformat()
     assert Client(app).get(f"/api/tutors?available_on={day}").json == []
     open_slot(db, "priya@been.test", days_ahead=30)
     assert [t["full_name"] for t in Client(app).get(f"/api/tutors?available_on={day}").json] == ["Priya Raman"]
@@ -260,8 +280,7 @@ def test_late_cancel_by_learner_pays_fee(app, db):
     tutor_before = wallet(db, "daniel@been.test")[0]
     learner, _, bid = confirmed_booking(app, db)
     # move the session to ~2 hours from now: inside the 24-hour freeze window
-    from datetime import datetime
-    soon = datetime.now() + timedelta(hours=2)
+    soon = local_now() + timedelta(hours=2)
     db.execute("UPDATE bookings SET session_date = ?, start_time = ? WHERE booking_id = ?",
                (soon.date().isoformat(), soon.strftime("%H:%M"), bid))
     learner.post(f"/api/bookings/{bid}/cancel")
@@ -341,3 +360,47 @@ def test_message_content_is_stored_as_text(app, db):
     assert c.post("/api/messages", receiver_id=uid(db, "daniel@been.test"), content=payload).status_code == 201
     msgs = c.get(f"/api/messages/{uid(db, 'daniel@been.test')}").json["messages"]
     assert msgs[-1]["message_content"] == payload     # stored as-is; the frontend renders it as text
+
+
+# ------------------------------------------------------------------ deployment features
+def test_login_lockout_after_five_failures(app):
+    c = Client(app)
+    for _ in range(5):
+        assert c.post("/api/auth/login", email="mei@been.test", password="wrong-pass1").status_code == 401
+    r = c.post("/api/auth/login", email="mei@been.test", password="Password123")
+    assert r.status_code == 429          # even the right password is refused for 10 minutes
+
+
+def test_profile_photo_is_stored_in_database(app, db):
+    import io
+    c = Client(app, "mei@been.test")
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 100
+    r = c.c.post("/api/me/avatar", data={"image": (io.BytesIO(png), "me.png")},
+                 headers=HEADERS, content_type="multipart/form-data")
+    assert r.status_code == 200
+    photo = c.get(r.json["profile_image"])
+    assert photo.status_code == 200 and photo.data == png and photo.mimetype == "image/png"
+    bad = c.c.post("/api/me/avatar", data={"image": (io.BytesIO(b"not an image"), "x.png")},
+                   headers=HEADERS, content_type="multipart/form-data")
+    assert bad.status_code == 400
+
+
+def test_failed_email_does_not_block_signup(app, db, monkeypatch):
+    from backend.services import email as email_service
+
+    def broken(*args):
+        raise OSError("SMTP server unreachable")
+    monkeypatch.setattr(email_service, "_send_smtp", broken)
+    app.config.update(EMAIL_BACKEND="smtp")
+    r = Client(app).post("/api/auth/register", full_name="Mail Fail", email="fail@been.test",
+                         password="abcdef12", role="learner")
+    assert r.status_code == 201 and r.json["email_sent"] is False
+    status, error = db.execute("SELECT status, error FROM outbox ORDER BY email_id DESC").fetchone()
+    assert status == "failed" and "unreachable" in error
+
+
+def test_email_links_use_configured_site_address(app, db):
+    app.config.update(APP_URL="https://been-demo.vercel.app")
+    Client(app).post("/api/auth/forgot", email="mei@been.test")
+    body = db.execute("SELECT body FROM outbox ORDER BY email_id DESC").fetchone()[0]
+    assert "https://been-demo.vercel.app/reset.html?token=" in body

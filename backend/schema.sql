@@ -5,6 +5,10 @@
 -- Follows the entities in Section 3.8 of the proposal. Names are written
 -- in snake_case (UserID -> user_id) because that is the SQL convention.
 --
+-- Timestamps: datetime('now', '+8 hours') is the current time in Malaysia
+-- (UTC+8). Servers such as Vercel run on UTC, so 'localtime' would be wrong
+-- there. Keep this in step with backend/clock.py if you change time zone.
+--
 -- Three kinds of rule live here, in the database itself, so that no bug
 -- in the Python code can break them:
 --   * CHECK       — a column may only hold sensible values
@@ -30,8 +34,8 @@ CREATE TABLE users (
     biography          TEXT,
     account_status     TEXT    NOT NULL DEFAULT 'active'
                                CHECK (account_status IN ('active', 'suspended')),
-    created_at         TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at         TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at         TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at         TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 CREATE TABLE roles (
@@ -57,14 +61,35 @@ CREATE TABLE email_tokens (
     used_at    TEXT
 );
 
--- Simulated email. Instead of really sending mail, the prototype stores
--- each message here (and prints it to the terminal).
+-- Failed logins, for brute-force protection. Kept in the database (not in
+-- memory) because on Vercel each request may run on a different server.
+CREATE TABLE login_failures (
+    failure_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email      TEXT NOT NULL COLLATE NOCASE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+);
+CREATE INDEX ix_login_failures ON login_failures(email, created_at);
+
+-- Profile photos, stored in the database as base64 text. Vercel has no
+-- permanent disk, so files saved to a folder would disappear.
+CREATE TABLE profile_images (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    mime_type  TEXT NOT NULL CHECK (mime_type IN ('image/png', 'image/jpeg')),
+    data       TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+);
+
+-- Every email the app sends (or, with no email service set up, only stores).
+-- The test mailbox page (/mailbox.html) reads this table during development;
+-- status shows whether a real send worked.
 CREATE TABLE outbox (
     email_id   INTEGER PRIMARY KEY AUTOINCREMENT,
     to_email   TEXT NOT NULL,
     subject    TEXT NOT NULL,
     body       TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    status     TEXT NOT NULL DEFAULT 'stored' CHECK (status IN ('stored', 'sent', 'failed')),
+    error      TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 -- ---------------------------------------------------------------------
@@ -82,8 +107,8 @@ CREATE TABLE tutor_profiles (
     verification_status      TEXT    NOT NULL DEFAULT 'self_reported'
                                      CHECK (verification_status IN ('self_reported', 'verified')),
     is_listed                INTEGER NOT NULL DEFAULT 1 CHECK (is_listed IN (0, 1)),
-    created_at               TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at               TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at               TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at               TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 CREATE TABLE subjects (
@@ -153,8 +178,8 @@ CREATE TABLE bookings (
                                   'confirmed', 'completed', 'cancelled', 'disputed', 'resolved')),
     status_note              TEXT,
     cancelled_by             INTEGER REFERENCES users(user_id),
-    created_at               TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at               TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    created_at               TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at               TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours')),
     CHECK (learner_id <> tutor_id)          -- you cannot book yourself
 );
 
@@ -183,7 +208,7 @@ CREATE TABLE credit_wallets (
     user_id           INTEGER NOT NULL UNIQUE REFERENCES users(user_id) ON DELETE CASCADE,
     available_balance INTEGER NOT NULL DEFAULT 0 CHECK (available_balance >= 0),
     reserved_balance  INTEGER NOT NULL DEFAULT 0 CHECK (reserved_balance >= 0),
-    updated_at        TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    updated_at        TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 -- Every movement of credits leaves a row here: the audit trail.
@@ -198,7 +223,7 @@ CREATE TABLE credit_transactions (
     transaction_status TEXT    NOT NULL DEFAULT 'completed'
                                CHECK (transaction_status IN ('completed', 'failed')),
     note               TEXT,
-    created_at         TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at         TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 -- "Credits should not be reserved or transferred twice for the same
@@ -217,7 +242,7 @@ CREATE TABLE messages (
     sender_id       INTEGER NOT NULL REFERENCES users(user_id),
     receiver_id     INTEGER NOT NULL REFERENCES users(user_id),
     message_content TEXT    NOT NULL CHECK (length(message_content) BETWEEN 1 AND 2000),
-    sent_at         TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    sent_at         TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours')),
     read_status     INTEGER NOT NULL DEFAULT 0 CHECK (read_status IN (0, 1)),
     CHECK (sender_id <> receiver_id)
 );
@@ -230,7 +255,7 @@ CREATE TABLE notifications (
     notification_text TEXT    NOT NULL,
     link              TEXT,
     read_status       INTEGER NOT NULL DEFAULT 0 CHECK (read_status IN (0, 1)),
-    created_at        TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at        TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 CREATE INDEX ix_notifications_user ON notifications(user_id, read_status);
 
@@ -246,7 +271,7 @@ CREATE TABLE reviews (
     review_text         TEXT,
     feedback_categories TEXT,   -- comma-separated, e.g. "clear,patient"
     review_status       TEXT    NOT NULL DEFAULT 'visible' CHECK (review_status IN ('visible', 'hidden')),
-    created_at          TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at          TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 CREATE TABLE disputes (
@@ -261,7 +286,7 @@ CREATE TABLE disputes (
     administrator_id       INTEGER REFERENCES users(user_id),
     administrator_decision TEXT,
     tutor_share            INTEGER CHECK (tutor_share IS NULL OR tutor_share BETWEEN 0 AND 100),
-    created_at             TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    created_at             TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours')),
     resolved_at            TEXT
 );
 
@@ -271,7 +296,7 @@ CREATE TABLE dispute_evidence (
     dispute_id  INTEGER NOT NULL REFERENCES disputes(dispute_id) ON DELETE CASCADE,
     user_id     INTEGER NOT NULL REFERENCES users(user_id),
     content     TEXT    NOT NULL,
-    created_at  TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 CREATE TABLE reports (
@@ -283,7 +308,7 @@ CREATE TABLE reports (
     description     TEXT    NOT NULL,
     report_status   TEXT    NOT NULL DEFAULT 'open' CHECK (report_status IN ('open', 'resolved', 'dismissed')),
     resolution_note TEXT,
-    created_at      TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours')),
     resolved_at     TEXT
 );
 
@@ -299,7 +324,7 @@ CREATE TABLE tutor_badges (
     tutor_badge_id INTEGER PRIMARY KEY AUTOINCREMENT,
     tutor_id       INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     badge_id       INTEGER NOT NULL REFERENCES badges(badge_id),
-    awarded_at     TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    awarded_at     TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours')),
     UNIQUE (tutor_id, badge_id)
 );
 
@@ -309,7 +334,7 @@ CREATE TABLE admin_actions (
     target_user_id   INTEGER REFERENCES users(user_id),
     action_type      TEXT    NOT NULL,
     description      TEXT    NOT NULL,
-    created_at       TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at       TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 -- "Basic platform activity and performance records" (1.6.3, item 26).
@@ -320,7 +345,7 @@ CREATE TABLE request_log (
     path        TEXT    NOT NULL,
     status_code INTEGER NOT NULL,
     duration_ms REAL    NOT NULL,
-    created_at  TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now', '+8 hours'))
 );
 
 -- ---------------------------------------------------------------------

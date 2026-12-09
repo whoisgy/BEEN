@@ -15,22 +15,40 @@ Anything that raises ApiError becomes {"error": "..."} with the right status.
 import os
 import time
 
-from flask import Flask, g, jsonify, request, send_from_directory
-from werkzeug.exceptions import HTTPException
+from .env import load_dotenv
 
-from .config import BASE_DIR, Config
-from .db import close_db, get_db
-from .errors import ApiError
+load_dotenv()   # must run before config.py is imported (it reads the environment)
 
-FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+from flask import Flask, g, jsonify, redirect, request, send_from_directory  # noqa: E402
+from werkzeug.exceptions import HTTPException  # noqa: E402
+from werkzeug.middleware.proxy_fix import ProxyFix  # noqa: E402
+
+from .config import BASE_DIR, ON_VERCEL, Config  # noqa: E402
+from .db import close_db, get_db  # noqa: E402
+from .errors import ApiError  # noqa: E402
+
+# The frontend lives in public/ because that's the folder Vercel serves
+# straight from its CDN. Locally, Flask serves the same folder.
+PUBLIC_DIR = os.path.join(BASE_DIR, "public")
 
 
 def create_app(config_object=Config, **overrides):
-    # static_url_path="" serves frontend/search.html at /search.html, etc.
-    app = Flask(__name__, static_folder=FRONTEND_DIR, static_url_path="")
+    # Locally: static_url_path="" serves public/search.html at /search.html.
+    # On Vercel the CDN serves public/ before requests reach Flask, and Vercel
+    # asks apps not to use Flask's static folder, so we switch it off there.
+    app = Flask(__name__, static_folder=None if ON_VERCEL else PUBLIC_DIR, static_url_path="")
     app.config.from_object(config_object)
     app.config.update(overrides)
-    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+
+    if ON_VERCEL and app.config["SECRET_KEY"] == "dev-only-change-me":
+        raise RuntimeError("Set BEEN_SECRET_KEY in Vercel's environment variables before deploying.")
+    if ON_VERCEL and not app.config["DATABASE"].startswith(("libsql://", "https://")):
+        raise RuntimeError("Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel. "
+                           "A SQLite file can't be kept on Vercel.")
+    if ON_VERCEL:
+        # Vercel sits in front of the app as a proxy. ProxyFix makes Flask
+        # believe the X-Forwarded-Proto/Host headers, so links say https://.
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
     # ---------------------------------------------------------------- routes
     from .routes import (admin, auth, availability, bookings, disputes, messages,
@@ -38,14 +56,13 @@ def create_app(config_object=Config, **overrides):
     for module in (auth, profiles, tutors, availability, bookings, wallet, messages,
                    notifications, reviews, disputes, reports, admin):
         app.register_blueprint(module.bp)
+    app.register_blueprint(profiles.images_bp)
 
     @app.get("/")
     def index():
-        return send_from_directory(FRONTEND_DIR, "index.html")
-
-    @app.get("/uploads/<path:filename>")
-    def uploads(filename):
-        return send_from_directory(app.config["UPLOAD_FOLDER"], filename)
+        if os.path.exists(os.path.join(PUBLIC_DIR, "index.html")):
+            return send_from_directory(PUBLIC_DIR, "index.html")
+        return redirect("/index.html")      # on Vercel the CDN has the file
 
     # ---------------------------------------------------------------- hooks
     @app.before_request
@@ -88,7 +105,9 @@ def create_app(config_object=Config, **overrides):
         if request.path.startswith("/api/"):
             return jsonify(error=e.description or e.name), e.code
         if e.code == 404:
-            return send_from_directory(FRONTEND_DIR, "404.html"), 404
+            if os.path.exists(os.path.join(PUBLIC_DIR, "404.html")):
+                return send_from_directory(PUBLIC_DIR, "404.html"), 404
+            return redirect("/404.html")
         return e
 
     @app.errorhandler(Exception)
@@ -103,7 +122,7 @@ def create_app(config_object=Config, **overrides):
     def init_db_command():
         """flask --app run init-db : create an empty database."""
         from .db import init_db
-        init_db(app.config["DATABASE"])
+        init_db(app.config["DATABASE"], app.config["DATABASE_AUTH_TOKEN"])
         print("Created", app.config["DATABASE"])
 
     @app.cli.command("seed")
